@@ -120,7 +120,9 @@ project:
         - file: appendices/appendix_h_running_the_toolkit.md
 
 site:
-  template: book-theme
+  # MyST still fetches a preview theme after parsing, although the book uses
+  # its own renderer. Pin the official bundle compatible with mystmd 1.10.1.
+  template: https://github.com/myst-templates/book-theme/archive/23f2df5493e23dfb1d9433c8aa64c87beb4232a3.zip
   title: Sizing and TCO
   options:
     logo_text: Sizing and TCO
