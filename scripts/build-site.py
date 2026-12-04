@@ -1091,9 +1091,18 @@ OFFLINE = r"""<script>
 document.addEventListener("DOMContentLoaded", () => {
   const spec = __SPEC__;
   const button = document.getElementById("offline");
-  if (!button || !("caches" in window) || !("serviceWorker" in navigator)) return;
-  const label = button.querySelector("span");
-  const say = (text, state) => { label.textContent = text; button.dataset.state = state || ""; };
+  if (!button) return;
+  const status = document.getElementById("offline-status");
+  const feedback = document.getElementById("offline-feedback");
+  let active = false, initiated = false;
+  const say = (text, state) => {
+    if (status.textContent !== text) status.textContent = text;
+    button.dataset.state = state;
+    button.title = text;
+    feedback.textContent = text;
+    feedback.hidden = !(initiated && (state === "busy" || state === "unavailable"));
+  };
+  if (!("caches" in window) || !("serviceWorker" in navigator)) return;
   const mb = (bytes) => Math.round(bytes / 1048576) + " MB";
   const CORE = ["pyodide.mjs", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip",
                 "pyodide-lock.json"];
@@ -1106,7 +1115,8 @@ document.addEventListener("DOMContentLoaded", () => {
     while (queue.length) {
       const name = queue.pop();
       const entry = lock.packages[name];
-      if (wanted.has(name) || !entry) continue;
+      if (wanted.has(name)) continue;
+      if (!entry || !entry.file_name) throw new Error("Runtime lock file is incomplete");
       wanted.add(name);
       queue.push(...(entry.depends || []));
     }
@@ -1122,46 +1132,88 @@ document.addEventListener("DOMContentLoaded", () => {
   async function kept() {
     const cache = await caches.open(spec.cache);
     const lock = await cache.match(lockUrl);
-    if (!lock) return false;
+    if (!lock || !lock.ok) return false;
     const found = await Promise.all(resolve(await lock.json()).map((url) => cache.match(url)));
-    return found.every(Boolean);
+    return found.every((response) => response && response.ok);
   }
 
   async function keep() {
-    button.disabled = true;
-    say("Keeping…", "busy");
+    if (active) return;
+    active = true;
+    button.setAttribute("aria-disabled", "true");
+    say("Keeping the Python runtime…", "busy");
     try {
+      if (!navigator.onLine) throw new Error("No network");
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
       const cache = await caches.open(spec.cache);
-      const lock = await fetch(lockUrl);
+      const lock = await fetch(lockUrl, {signal: AbortSignal.timeout(60000)});
       if (!lock.ok) throw new Error(lockUrl);
       await cache.put(lockUrl, lock.clone());
       let bytes = 0;
       for (const url of resolve(await lock.json())) {
-        if (await cache.match(url)) continue;
-        const response = await fetch(url);
+        const cached = await cache.match(url);
+        if (cached && cached.ok) continue;
+        const response = await fetch(url, {signal: AbortSignal.timeout(60000)});
         if (!response.ok) throw new Error(url);
         await cache.put(url, response.clone());
         bytes += (await response.arrayBuffer()).byteLength;
         say("Keeping… " + mb(bytes), "busy");
       }
-      say("Kept offline", "kept");
+      if (!(await kept())) throw new Error("Saved files are incomplete");
+      say("Kept offline. Activate to remove the saved runtime.", "ready");
     } catch (error) {
-      say(navigator.onLine ? "Could not keep it; try again" : "No network to keep it from", "failed");
+      say(navigator.onLine ? "Could not keep the runtime; activate Offline to retry." : "No network to keep it from. Reconnect and activate Offline to retry.", "unavailable");
     } finally {
-      button.disabled = false;
+      active = false;
+      button.removeAttribute("aria-disabled");
     }
   }
 
   async function forget() {
     if (!confirm("Remove the Python runtime this browser keeps for offline use?")) return;
-    await caches.delete(spec.cache);
-    say("Keep offline", "");
+    active = true;
+    button.setAttribute("aria-disabled", "true");
+    try {
+      await caches.delete(spec.cache);
+      say("Not saved. Activate Offline to keep the runtime.", "neutral");
+    } catch (error) {
+      say("Could not remove the saved runtime. Activate Offline to retry.", "ready");
+    } finally {
+      active = false;
+      button.removeAttribute("aria-disabled");
+    }
   }
 
-  button.addEventListener("click", () => (button.dataset.state === "kept" ? forget() : keep()));
+  async function refresh() {
+    if (active) return;
+    initiated = false;
+    const wasReady = ["ready", "unavailable"].includes(button.dataset.state);
+    active = true;
+    button.setAttribute("aria-disabled", "true");
+    say("Checking saved runtime files…", "busy");
+    try {
+      if (await kept()) say("Kept offline. Activate to remove the saved runtime.", "ready");
+      else if (wasReady) say("Saved runtime files are missing. Activate Offline to repair.", "unavailable");
+      else say("Not saved. Activate Offline to keep the runtime.", "neutral");
+    } catch (error) {
+      say("Could not verify saved files. Activate Offline to retry.", "unavailable");
+    } finally {
+      active = false;
+      button.removeAttribute("aria-disabled");
+    }
+  }
+
+  button.addEventListener("click", () => {
+    if (!active) { initiated = true; return button.dataset.state === "ready" ? forget() : keep(); }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") refresh();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { initiated = false; feedback.hidden = true; }
+  });
   button.hidden = false;   // it does nothing without this script, so it is not there without it
-  kept().then((yes) => { if (yes) say("Kept offline", "kept"); }).catch(() => {});
+  refresh();
 });
 </script>"""
 
@@ -1188,8 +1240,23 @@ PAGE = """<!doctype html>
 <header class="top">
   <a class="brand" href="index.html">Sizing and TCO</a>
   <button id="find-open" class="find" type="button" hidden aria-label="Search the book"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.3 10.3 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span>Search</span> <kbd>/</kbd></button>
-  <button id="offline" class="offline" type="button" hidden data-state=""
-          title="Fetch the Python runtime now, so the models run with no network"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.5v8.5m0 0L4.8 6.8M8 10l3.2-3.2M2 11.5v2.5h12v-2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Keep offline</span></button>
+  <button id="offline" class="offline" type="button" hidden data-state="neutral"
+          aria-describedby="offline-status" title="Fetch the Python runtime now, so the models run with no network">
+    <span class="offline-visual" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="24" height="24" focusable="false"><path d="M12 2v13m0 0 5-5m-5 5-5-5M3 15v6h18v-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="offline-badge">
+        <svg viewBox="0 0 24 24" width="11" height="11" focusable="false">
+          <path data-symbol="ready" d="m5 12 4 4 10-10" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path data-symbol="busy" d="M12 2a10 10 0 1 0 10 10h-4a6 6 0 1 1-6-6z" fill="currentColor"/>
+          <path data-symbol="neutral" d="M5 10h14v4H5z" fill="currentColor"/>
+          <path data-symbol="unavailable" d="M10 3h4v12h-4zm0 15h4v4h-4z" fill="currentColor"/>
+        </svg>
+      </span>
+    </span>
+    <span class="offline-label">Offline</span>
+  </button>
+  <span id="offline-status" class="offline-sr" role="status" aria-label="Offline status">Not saved</span>
+  <span id="offline-feedback" aria-hidden="true" hidden></span>
   {text_button}
   {theme_button}
   <button id="outline" type="button" aria-label="On this page" aria-controls="toc" hidden
@@ -1379,15 +1446,44 @@ a.xref:hover { text-decoration: underline; }
   .mark { width: auto; height: auto; border: 0; color: var(--ink); overflow: visible; }
   .mark::before { display: none; }
 }
-/* The offline control. Hidden in the markup and shown by its script, like Search. */
-.offline { display: flex; align-items: center; gap: .45rem; font: 13.5px/1 var(--chrome);
-           color: var(--muted); background: var(--panel); border: 1px solid var(--edge);
-           border-radius: 6px; padding: .45rem .7rem; cursor: pointer; }
-.offline:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.offline:disabled { cursor: progress; }
-.offline[data-state="kept"] { color: var(--go); border-color: var(--go); }
-.offline[data-state="failed"] { color: var(--stop); }
-@media (max-width: 40rem) { .offline span { display: none; } .offline { padding: .45rem .5rem; } }
+/* The existing Offline action keeps a stable single-line label and a Pico-style badge. */
+.offline { display: inline-flex; align-items: center; gap: 8px; font: 14px/1 var(--chrome);
+           color: var(--muted); background: transparent; border: 0; white-space: nowrap;
+           border-radius: 6px; padding: 4px 8px; min-height: 48px; min-width: 48px; cursor: pointer; }
+.offline:hover { background: var(--panel); color: var(--ink); }
+.offline[aria-disabled="true"] { cursor: progress; }
+.offline-visual { position: relative; width: 24px; height: 24px; display: inline-flex; flex: none; }
+.offline-badge { position: absolute; right: -5px; bottom: -3px; width: 15px; height: 15px;
+                 display: grid; place-items: center; border: 2px solid var(--bg);
+                 box-sizing: border-box; border-radius: 50%; color: white; }
+.offline[data-state="ready"] .offline-badge { background: #176b5b; }
+.offline[data-state="busy"] .offline-badge { background: #175cd3; }
+.offline[data-state="neutral"] .offline-badge { background: #52616b; }
+.offline[data-state="unavailable"] .offline-badge { background: #b42318; }
+.offline-badge [data-symbol] { display: none; }
+.offline[data-state="ready"] [data-symbol="ready"],
+.offline[data-state="busy"] [data-symbol="busy"],
+.offline[data-state="neutral"] [data-symbol="neutral"],
+.offline[data-state="unavailable"] [data-symbol="unavailable"] { display: initial; }
+@media (prefers-reduced-motion:no-preference) {
+  .offline[data-state="busy"] .offline-badge svg { animation: status-spin 1s linear infinite; }
+}
+@keyframes status-spin { to { transform: rotate(360deg); } }
+@media (forced-colors:active) {
+  .offline .offline-badge { background: Canvas !important; color: ButtonText; border-color: ButtonText; }
+}
+.offline-sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
+              clip-path: inset(50%); white-space: nowrap; }
+#offline-feedback { position: absolute; right: .75rem; top: 100%; z-index: 6;
+                    max-width: min(24rem, calc(100vw - 1.5rem)); box-sizing: border-box;
+                    padding: .5rem .75rem; border: 1px solid var(--edge); border-radius: 6px;
+                    font: 14px/1.4 var(--chrome); color: var(--ink); background: var(--panel); }
+@media (max-width: 33rem) {
+  :root { --top: 5.6rem; }
+  .top { flex-wrap: wrap; gap: 0 6px; padding-block: 3px; align-content: center; }
+  .top .brand { flex-basis: 100%; margin-bottom: 3px; }
+  .offline { padding-inline: 4px; gap: 6px; }
+}
 /* The text size control, beside those two. */
 .text-size { display: flex; align-items: center; gap: .45rem; font: 13.5px/1 var(--chrome);
              color: var(--muted); background: var(--panel); border: 1px solid var(--edge);

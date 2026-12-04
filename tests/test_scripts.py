@@ -677,15 +677,18 @@ HARNESS = r"""
 const script = process.argv[2];
 const spec = JSON.parse(process.argv[3]);
 const puts = [], listeners = {};
-const span = { textContent: "" };
+const span = { textContent: "" }, feedback = { hidden: true, textContent: "" };
+const states = [];
+const dataset = new Proxy({state:"neutral"}, {set(obj,key,value) {obj[key]=value;states.push(value);return true}});
 const button = {
-  hidden: true, disabled: false, dataset: { state: "" },
-  querySelector: () => span,
+  hidden: true, disabled: false, dataset,
+  setAttribute() {}, removeAttribute() {},
   addEventListener: (name, fn) => { listeners[name] = fn; },
 };
 globalThis.window = globalThis;
 globalThis.document = {
-  getElementById: (id) => (id === "offline" ? button : null),
+  getElementById: (id) => ({offline:button,"offline-status":span,"offline-feedback":feedback}[id]),
+  visibilityState: "visible",
   addEventListener: (name, fn) => { listeners[name] = fn; },
 };
 // Node has a navigator of its own, read-only, so it has to be replaced rather than assigned.
@@ -712,14 +715,26 @@ globalThis.caches = {
   }),
   delete: async () => store.clear(),
 };
-globalThis.fetch = async (url) => respond(url);
+let failure = true;
+globalThis.fetch = async (url) => failure && url.endsWith("pyodide.asm.wasm") ? {ok:false} : respond(url);
 new Function(script)();
 (async () => {
   await listeners.DOMContentLoaded();
   await new Promise((r) => setTimeout(r, 10));
-  const before = { hidden: button.hidden, label: span.textContent };
+  const before = { hidden: button.hidden, label: span.textContent, state: button.dataset.state };
   await listeners.click();
-  console.log(JSON.stringify({ before, puts, label: span.textContent, state: button.dataset.state }));
+  const failed = {state: button.dataset.state, feedback: feedback.hidden};
+  failure = false;
+  await listeners.click();
+  const ready = {state: button.dataset.state, label: span.textContent, feedback: feedback.hidden};
+  // Evict a real expected file and recalculate from actual cache entries.
+  store.delete(spec.pyodide + "pyodide.asm.wasm");
+  listeners.visibilitychange();
+  await new Promise(r => setTimeout(r, 10));
+  const evicted = button.dataset.state;
+  await listeners.click();
+  await listeners.click(); // confirmed removal
+  console.log(JSON.stringify({ before, puts, failed, ready, evicted, state: button.dataset.state, states }));
 })();
 """
 
@@ -745,7 +760,11 @@ def test_the_offline_control_keeps_everything_a_run_fetches(tmp_path):
         timeout=60,
     )
     report = json.loads(out.stdout.strip().splitlines()[-1])
-    assert report["before"] == {"hidden": False, "label": ""}, report
+    assert report["before"] == {
+        "hidden": False,
+        "label": "Not saved. Activate Offline to keep the runtime.",
+        "state": "neutral",
+    }, report
     expected = {
         *(
             PYODIDE + f
@@ -762,7 +781,15 @@ def test_the_offline_control_keeps_everything_a_run_fetches(tmp_path):
         *problem_wheels(),
     }
     assert set(report["puts"]) == expected, sorted(set(report["puts"]) ^ expected)
-    assert report["label"] == "Kept offline" and report["state"] == "kept", report
+    assert report["failed"] == {"state": "unavailable", "feedback": False}, report
+    assert report["ready"] == {
+        "state": "ready",
+        "label": "Kept offline. Activate to remove the saved runtime.",
+        "feedback": True,
+    }, report
+    assert report["evicted"] == "unavailable", report
+    assert report["state"] == "neutral", report
+    assert set(report["states"]) == {"neutral", "busy", "ready", "unavailable"}, report
 
 
 def test_the_offline_worker_lists_exactly_what_the_build_produced(tmp_path):
