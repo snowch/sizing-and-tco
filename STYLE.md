@@ -579,3 +579,9 @@ If not, simplify the sentence or split the paragraph.
 
 The objective is not to make the subject easy. The objective is to make the writing stop getting
 in the way of the subject.
+
+## Offline status in the book header
+
+The existing Offline control uses the lab-wide compact indicator. Keep its single-line label and the existing save/remove actions. Use the Pico lab geometry: a 24px tool icon, 15px circular badge overlapping the lower right by 5px horizontally and 3px vertically, a 2px surface-coloured border and an 11px white symbol. Green (#176b5b) with a tick means saved and ready, blue (#175cd3) with activity means checking or downloading, grey (#52616b) with a dash means not saved, and red (#b42318) with an exclamation means unavailable or missing files. Never show green solely because a download started. There is no paused transfer state here.
+
+Recheck the expected cache entries before claiming readiness and when returning to the tab. Program results and learner errors remain beside each model or exercise; they do not determine the offline badge. Provide a separate accessible status announcement and retain a 48px control target. Keep transfer/retry feedback outside the header flow, without a second persistent label or a layout shift. Respect reduced motion and narrow viewports, including native browser zoom.
